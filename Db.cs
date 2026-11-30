@@ -95,6 +95,42 @@ namespace BakbakUI
             }
         }
 
+        /// <summary>Name of the database in the connection string.</summary>
+        public static string DatabaseName
+        {
+            get { return new SqlConnectionStringBuilder(ConnectionString).InitialCatalog; }
+        }
+
+        /// <summary>Runs one long command (backup) with no timeout.</summary>
+        public static object ExecuteLong(string sql, params SqlParameter[] parameters)
+        {
+            using (var conn = OpenConnection())
+            using (var cmd = new SqlCommand(sql, conn))
+            {
+                cmd.CommandTimeout = 0;
+                if (parameters != null) cmd.Parameters.AddRange(parameters);
+                return cmd.ExecuteScalar();
+            }
+        }
+
+        /// <summary>Runs a command on the master database (needed to restore the app's own database).</summary>
+        public static void ExecuteOnMaster(string sql, params SqlParameter[] parameters)
+        {
+            var builder = new SqlConnectionStringBuilder(ConnectionString);
+            builder.InitialCatalog = "master";
+            builder.Pooling = false;
+            using (var conn = new SqlConnection(builder.ConnectionString))
+            {
+                conn.Open();
+                using (var cmd = new SqlCommand(sql, conn))
+                {
+                    cmd.CommandTimeout = 0;
+                    if (parameters != null) cmd.Parameters.AddRange(parameters);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+        }
+
         /// <summary>Builds a safe LIKE pattern: %text% with wildcard characters escaped.</summary>
         public static string Like(string text)
         {

@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 using Guna.UI2.WinForms;
 
@@ -34,12 +35,42 @@ namespace BakbakUI
 
         public static void Logout(Form current)
         {
-            var answer = MessageBox.Show("Are you sure you want to log out?", "Logout",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            bool pending = Cart.Count > 0 || HeldOrders.Count > 0;
+            string question = pending
+                ? (Cart.Count > 0 ? "This order has " + Cart.Count + " item(s) that haven't been placed yet.\r\n" : "") +
+                  (HeldOrders.Count > 0 ? HeldOrders.Count + " held order(s) are waiting.\r\n" : "") +
+                  "\r\nIf you log out now they will be discarded. Log out anyway?"
+                : "Are you sure you want to log out?";
+            var answer = MessageBox.Show(question, "Logout",
+                MessageBoxButtons.YesNo, pending ? MessageBoxIcon.Warning : MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
 
+            Repo.Log("Logout", Session.Username);
             Session.Clear();
             GoTo(current, new Login());
+        }
+
+        /// <summary>Signs out without asking (inactivity). Closes any open popup first.</summary>
+        public static void ForceLogout(string reason)
+        {
+            Form main = _context == null ? null : _context.MainForm;
+            if (main == null || main is Login) return;
+
+            Repo.Log("Logout", Session.Username + " (" + reason + ")");
+            Session.Clear();
+
+            foreach (Form f in new System.Collections.Generic.List<Form>(Application.OpenForms.Cast<Form>()))
+                if (f != main && f.Modal) f.Close();     // payment / receipt / price popups
+
+            GoTo(main, new Login());
+            MessageBox.Show("You were logged out because of " + reason + ".", "BakBak",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        /// <summary>Re-opens the same screen so it shows fresh data.</summary>
+        public static void Reload(Form current)
+        {
+            GoTo(current, (Form)Activator.CreateInstance(current.GetType()));
         }
 
         // Sidebar wiring
@@ -89,6 +120,72 @@ namespace BakbakUI
 
             roleLabel.Text = Session.Role == UserRole.Admin ? "Admin :" : "Staff :";
             nameLabel.Text = Session.DisplayName;
+
+            // click the badge for the account menu
+            var menu = new ContextMenuStrip();
+            menu.Items.Add("Change my password...", null, (s, e) => DataTools.ChangeMyPassword(roleLabel.FindForm()));
+            if (Session.Role == UserRole.Admin)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("Import products from CSV...", null, (s, e) => DataTools.ImportProducts(roleLabel.FindForm()));
+                menu.Items.Add("End-of-day close...", null, (s, e) => DataTools.EndOfDay(roleLabel.FindForm()));
+                menu.Items.Add("Create new recovery key...", null, (s, e) => DataTools.NewRecoveryKey(roleLabel.FindForm()));
+                menu.Items.Add("Back up database...", null, (s, e) => DataTools.Backup(roleLabel.FindForm()));
+                menu.Items.Add("Restore database...", null, (s, e) => DataTools.Restore(roleLabel.FindForm()));
+            }
+
+            var tip = new ToolTip();
+            foreach (Label l in new[] { roleLabel, nameLabel })
+            {
+                l.Cursor = Cursors.Hand;
+                tip.SetToolTip(l, "Click for account options");
+                l.Click += (s, e) => menu.Show(Cursor.Position);
+            }
+        }
+
+        // Keyboard shortcuts on the staff screens: F2 place order, F3 hold, F4 recall, + / - quantity, Delete remove
+        public static void WireShortcuts(Form form, CartPanel cart)
+        {
+            form.KeyPreview = true;
+            form.KeyDown += (s, e) =>
+            {
+                if (form.ActiveControl is TextBoxBase) return;   // typing in a search box
+                bool inCart = cart.ContainsFocus;                 // + - Delete only act while the cart has focus
+                bool handled = true;
+                switch (e.KeyCode)
+                {
+                    case Keys.F2: cart.PlaceOrderNow(); break;
+                    case Keys.F3: cart.HoldNow(); break;
+                    case Keys.F4: cart.RecallNow(); break;
+                    case Keys.Add:
+                    case Keys.Oemplus: if (inCart) cart.ChangeNow(+1); else handled = false; break;
+                    case Keys.Subtract:
+                    case Keys.OemMinus: if (inCart) cart.ChangeNow(-1); else handled = false; break;
+                    case Keys.Delete: if (inCart) cart.RemoveNow(); else handled = false; break;
+                    default: handled = false; break;
+                }
+                if (handled) { e.Handled = true; e.SuppressKeyPress = true; }
+            };
+        }
+
+        // Staff profile button + name label (lblStaffName, btnStaffProfile in the staff screens)
+
+        public static void WireStaffProfile(Form form)
+        {
+            Control name = form.Controls.Find("lblStaffName", true).FirstOrDefault();
+            Control button = form.Controls.Find("btnStaffProfile", true).FirstOrDefault();
+
+            if (name != null && Session.Role != UserRole.None) name.Text = Session.DisplayName;
+            if (button == null) return;
+
+            button.Cursor = Cursors.Hand;
+            new ToolTip().SetToolTip(button, "My profile");
+            button.Click += (s, e) => DataTools.StaffProfile(form);
+            if (name != null)
+            {
+                name.Cursor = Cursors.Hand;
+                name.Click += (s, e) => DataTools.StaffProfile(form);
+            }
         }
 
         // Dine-in / Take-out toggle

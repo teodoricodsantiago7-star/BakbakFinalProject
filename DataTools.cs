@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.SqlClient;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -61,6 +62,116 @@ namespace BakbakUI
             catch (Exception ex)
             {
                 Ui.ShowError("Could not change the password.", ex);
+            }
+        }
+
+        // =====================================================================
+        // End-of-day close
+        // =====================================================================
+
+        private static decimal Typed(NumericUpDown n)
+        {
+            decimal v;
+            return decimal.TryParse(n.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out v)
+                ? Math.Min(Math.Max(v, 0m), n.Maximum) : n.Value;
+        }
+
+        private static string P(decimal amount)
+        {
+            return "P" + amount.ToString("N2");
+        }
+
+        private static string Line(string left, string right, int width = 38)
+        {
+            int space = Math.Max(1, width - right.Length);
+            if (left.Length > space - 1) left = left.Substring(0, Math.Max(0, space - 1));
+            return left.PadRight(space) + right;
+        }
+
+        /// <summary>Counts the cash drawer against today's cash sales and prints a close-out summary.</summary>
+        public static void EndOfDay(Form owner)
+        {
+            try
+            {
+                DataTable byMethod = Repo.TodayByMethod();
+                DataRow totals = Repo.TodayTotals();
+
+                decimal allSales = 0, cashSales = 0;
+                int orderCount = 0;
+                foreach (DataRow r in byMethod.Rows)
+                {
+                    decimal t = Convert.ToDecimal(r["Total"]);
+                    allSales += t;
+                    orderCount += Convert.ToInt32(r["Orders"]);
+                    if (Convert.ToString(r["Method"]) == "Cash") cashSales = t;
+                }
+
+                var dlg = new FieldDialog("End-of-Day Close");
+                dlg.AddNote("Today: " + orderCount + " order(s), " + Ui.Peso(allSales) + " in sales.\r\n" +
+                            "Cash sales (after change): " + Ui.Peso(cashSales) + "\r\n" +
+                            "Count the drawer and enter the amounts below.", 60);
+                NumericUpDown nFloat = dlg.AddNumber("Opening float (₱)", 0, 2, 9999999m);
+                NumericUpDown nCount = dlg.AddNumber("Cash counted now (₱)", cashSales, 2, 9999999m);
+                Label lblDiff = dlg.AddNote("");
+                lblDiff.Font = new Font(lblDiff.Font, FontStyle.Bold);
+                lblDiff.ForeColor = Color.Black;
+                TextBox tbNotes = dlg.AddText("Notes (optional)", "", 150);
+
+                Action refresh = () =>
+                {
+                    decimal expected = Typed(nFloat) + cashSales;
+                    decimal diff = Typed(nCount) - expected;
+                    lblDiff.Text = "Expected in drawer: " + Ui.Peso(expected) + "\r\n" +
+                        (diff == 0 ? "Exact - no difference" : diff > 0 ? "Over by " + Ui.Peso(diff) : "Short by " + Ui.Peso(-diff));
+                };
+                nFloat.ValueChanged += (s, e) => refresh();
+                nFloat.TextChanged += (s, e) => refresh();
+                nCount.ValueChanged += (s, e) => refresh();
+                nCount.TextChanged += (s, e) => refresh();
+                refresh();
+
+                string summary = null;
+                dlg.Saver = () =>
+                {
+                    decimal openFloat = Typed(nFloat);
+                    decimal counted = Typed(nCount);
+                    decimal expected = openFloat + cashSales;
+                    Repo.SaveDayClose(Session.UserId, openFloat, cashSales, expected, counted, tbNotes.Text);
+
+                    string rule = new string('-', 38);
+                    var sb = new StringBuilder();
+                    sb.AppendLine("      BAKBAK - END OF DAY");
+                    sb.AppendLine(DateTime.Now.ToString("MMM dd, yyyy  hh:mm tt"));
+                    sb.AppendLine("Closed by: " + Session.DisplayName);
+                    sb.AppendLine(rule);
+                    sb.AppendLine("SALES BY PAYMENT METHOD");
+                    foreach (DataRow r in byMethod.Rows)
+                        sb.AppendLine(Line("  " + r["Method"] + " (" + r["Orders"] + ")", P(Convert.ToDecimal(r["Total"]))));
+                    sb.AppendLine(Line("TOTAL SALES (" + orderCount + " orders)", P(allSales)));
+                    sb.AppendLine(rule);
+                    sb.AppendLine(Line("Discounts given", P(Convert.ToDecimal(totals["Discounts"]))));
+                    sb.AppendLine(Line("Refunds", P(Convert.ToDecimal(totals["Refunds"]))));
+                    sb.AppendLine(Line("Voided orders (" + totals["VoidedCount"] + ")", P(Convert.ToDecimal(totals["VoidedAmount"]))));
+                    sb.AppendLine(rule);
+                    sb.AppendLine("CASH DRAWER");
+                    sb.AppendLine(Line("Opening float", P(openFloat)));
+                    sb.AppendLine(Line("+ Cash sales", P(cashSales)));
+                    sb.AppendLine(Line("Expected", P(expected)));
+                    sb.AppendLine(Line("Counted", P(counted)));
+                    decimal diff = counted - expected;
+                    sb.AppendLine(Line(diff >= 0 ? "OVER" : "SHORT", P(Math.Abs(diff))));
+                    if (tbNotes.Text.Trim().Length > 0) { sb.AppendLine(rule); sb.AppendLine("Notes: " + tbNotes.Text.Trim()); }
+                    summary = sb.ToString();
+                    return true;
+                };
+
+                if (!dlg.Run(owner) || summary == null) return;
+                using (var form = new ReceiptForm(summary, "End-of-day close"))
+                    form.ShowDialog(owner);
+            }
+            catch (Exception ex)
+            {
+                Ui.ShowError("Could not complete the day close.", ex);
             }
         }
 
@@ -272,13 +383,13 @@ namespace BakbakUI
                     "Orders.Status", "Orders.PaymentMethod", "Orders.AmountTendered", "Orders.VoidedAt", "Orders.VoidedBy",
                     "Orders.DiscountType", "Orders.DiscountPercent", "Orders.DiscountAmount",
                     "OrderDetails.Note", "Users.FailedAttempts", "Users.LockedUntil", "Users.RecoveryHash",
-                    "StockLog.LogID", "ActivityLog.LogID"
+                    "OrderDetails.RefundedQty", "Orders.RefundedAmount", "StockLog.LogID", "ActivityLog.LogID", "DayClose.CloseID"
                 };
 
                 var have = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (DataRow r in Db.Query(
                     "SELECT TABLE_NAME + '.' + COLUMN_NAME AS Col FROM INFORMATION_SCHEMA.COLUMNS " +
-                    "WHERE TABLE_NAME IN ('Orders', 'OrderDetails', 'Users', 'StockLog', 'ActivityLog')").Rows)
+                    "WHERE TABLE_NAME IN ('Orders', 'OrderDetails', 'Users', 'StockLog', 'ActivityLog', 'DayClose')").Rows)
                     have.Add(Convert.ToString(r["Col"]));
 
                 string[] missing = needed.Where(n => !have.Contains(n)).ToArray();
@@ -347,6 +458,47 @@ namespace BakbakUI
         // =====================================================================
         // Backup / restore
         // =====================================================================
+
+        /// <summary>
+        /// Once a day (first admin sign-in) writes BakBak_auto_yyyyMMdd.bak to SQL Server's backup folder
+        /// and keeps the 7 newest. Runs in the background; problems go to the Activity Log.
+        /// </summary>
+        public static void AutoBackup()
+        {
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    object done = Db.Scalar(
+                        "SELECT COUNT(*) FROM ActivityLog WHERE Action = 'Auto backup' AND CreatedAt >= CAST(GETDATE() AS DATE)");
+                    if (Convert.ToInt32(done) > 0) return;
+
+                    string folder = Repo.DefaultBackupFolder();
+                    if (folder == null) return;
+
+                    string path = Path.Combine(folder, "BakBak_auto_" + DateTime.Now.ToString("yyyyMMdd") + ".bak");
+                    Repo.BackupDatabase(path);
+                    Repo.Log("Auto backup", path);
+
+                    try
+                    {
+                        if (Directory.Exists(folder))
+                        {
+                            string[] old = Directory.GetFiles(folder, "BakBak_auto_*.bak");
+                            Array.Sort(old, StringComparer.OrdinalIgnoreCase);
+                            for (int i = 0; i < old.Length - 7; i++) File.Delete(old[i]);
+                        }
+                    }
+                    catch (Exception) { /* the folder may belong to another computer; keep the files */ }
+                }
+                catch (Exception ex)
+                {
+                    string msg = ex.Message.Length > 200 ? ex.Message.Substring(0, 200) : ex.Message;
+                    Repo.Log("Auto backup failed", msg);
+                }
+            });
+        }
+
 
         public static void Backup(Form owner)
         {

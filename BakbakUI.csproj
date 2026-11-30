@@ -106,6 +106,16 @@
       <SubType>Form</SubType>
     </Compile>
     <Compile Include="MenuBinder.cs" />
+    <Compile Include="Receipt.cs" />
+    <Compile Include="DataTools.cs" />
+    <Compile Include="Charts.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="ExtraItems.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="ReportPrinter.cs" />
+    <Compile Include="Security.cs" />
     <Compile Include="Db.cs" />
     <Compile Include="Nav.cs" />
     <Compile Include="Orders.cs">

@@ -16,8 +16,14 @@ namespace BakbakUI
     {
         private static readonly string[] ReportTypes =
         {
-            "List of Products", "Low Stock", "Expiring Soon (30 days)", "Sales by Day", "Sales by Product"
+            "List of Products", "Low Stock", "Expiring Soon (30 days)", "Sales by Day", "Sales by Product", "Stock Movements", "Activity Log",
+            "Sales by Cashier", "Day Closings", "Wastage", "Reorder List"
         };
+
+        // date range + cashier filters, built in code next to the buttons
+        private DateTimePicker _from, _to;
+        private ComboBox _cashier;
+        private readonly List<int?> _cashierIds = new List<int?>();
 
         // index 0 = "All"; the rest line up with the combo box items
         private readonly List<int?> _categoryIds = new List<int?>();
@@ -33,6 +39,8 @@ namespace BakbakUI
             guna2Button10.Text = "Export CSV";   // was a leftover "ADMIN" button
             guna2Button9.Click += (s, e) => Generate();
             guna2Button10.Click += (s, e) => ExportCsv();
+            AddPrintButton();
+            AddDateFilters();
             guna2ComboBox1.SelectedIndexChanged += (s, e) => UpdateFilterState();
 
             Load += (s, e) =>
@@ -40,6 +48,71 @@ namespace BakbakUI
                 LoadFilters();
                 Generate();
             };
+        }
+
+        // "Print" sits next to Export CSV; built in code so the designer stays untouched
+        private void AddPrintButton()
+        {
+            var print = new Guna.UI2.WinForms.Guna2Button();
+            print.Text = "Print / PDF";
+            print.Size = guna2Button10.Size;
+            print.Location = new Point(guna2Button9.Right + (guna2Button9.Left - guna2Button10.Left - guna2Button10.Width), guna2Button10.Top);
+            print.BorderRadius = guna2Button10.BorderRadius;
+            print.BorderThickness = guna2Button10.BorderThickness;
+            print.BorderColor = guna2Button10.BorderColor;
+            print.FillColor = Color.White;
+            print.ForeColor = Color.Black;
+            print.Font = guna2Button10.Font;
+            print.Cursor = Cursors.Hand;
+            print.Click += (s, e) =>
+            {
+                string name = guna2ComboBox1.SelectedIndex >= 0 ? ReportTypes[guna2ComboBox1.SelectedIndex] : ReportTypes[0];
+                ReportPrinter.Print(this, name, dataGridView1);
+            };
+            guna2Button10.Parent.Controls.Add(print);
+            print.BringToFront();
+        }
+
+        private void AddDateFilters()
+        {
+            Control host = guna2Button10.Parent;
+            int y = guna2Button10.Top + 7;
+            int x = guna2Button9.Right + 120 + guna2Button10.Width + 20;   // after the Print button
+
+            Func<string, int, Label> label = (text, left) =>
+            {
+                var l = new Label();
+                l.Text = text;
+                l.AutoSize = true;
+                l.BackColor = Color.Transparent;
+                l.Location = new Point(left, y + 3);
+                host.Controls.Add(l);
+                return l;
+            };
+            Func<int, DateTimePicker> picker = left =>
+            {
+                var d = new DateTimePicker();
+                d.Format = DateTimePickerFormat.Short;
+                d.ShowCheckBox = true;     // unchecked = no limit
+                d.Checked = false;
+                d.Width = 112;
+                d.Location = new Point(left, y);
+                host.Controls.Add(d);
+                return d;
+            };
+
+            label("From", x);
+            _from = picker(x + 38);
+            label("To", x + 164);
+            _to = picker(x + 188);
+            label("Cashier", x + 312);
+            _cashier = new ComboBox();
+            _cashier.DropDownStyle = ComboBoxStyle.DropDownList;
+            _cashier.Width = 150;
+            _cashier.Location = new Point(x + 366, y);
+            host.Controls.Add(_cashier);
+
+            foreach (Control c in new Control[] { _from, _to, _cashier }) c.BringToFront();
         }
 
         private void LoadFilters()
@@ -52,6 +125,16 @@ namespace BakbakUI
 
                 FillFilter(guna2ComboBox2, _categoryIds, Repo.Categories(""), "CategoryID", "CategoryName");
                 FillFilter(guna2ComboBox3, _supplierIds, Repo.Suppliers(""), "SupplierID", "Name");
+                _cashier.Items.Clear();
+                _cashierIds.Clear();
+                _cashier.Items.Add("All cashiers");
+                _cashierIds.Add(null);
+                foreach (DataRow r in Repo.UserNames().Rows)
+                {
+                    _cashier.Items.Add(Convert.ToString(r["FullName"]));
+                    _cashierIds.Add(Convert.ToInt32(r["UserID"]));
+                }
+                _cashier.SelectedIndex = 0;
                 UpdateFilterState();
             }
             catch (Exception ex)
@@ -77,9 +160,18 @@ namespace BakbakUI
         // "Sales by Day" has nothing to filter by category or supplier
         private void UpdateFilterState()
         {
-            bool filters = guna2ComboBox1.SelectedIndex != 3;
-            guna2ComboBox2.Enabled = filters;
-            guna2ComboBox3.Enabled = filters;
+            int kind = guna2ComboBox1.SelectedIndex;
+            // category / supplier: product-based reports only
+            bool products = kind == 0 || kind == 1 || kind == 2 || kind == 4 || kind == 5 || kind == 9 || kind == 10;
+            guna2ComboBox2.Enabled = products;
+            guna2ComboBox3.Enabled = products;
+
+            // date range: everything that happens over time
+            bool dated = kind == 3 || kind == 4 || kind == 5 || kind == 6 || kind == 7 || kind == 8 || kind == 9;
+            if (_from != null) { _from.Enabled = dated; _to.Enabled = dated; }
+
+            // cashier: sales by day / by product
+            if (_cashier != null) _cashier.Enabled = kind == 3 || kind == 4;
         }
 
         private static int? PickedId(ComboBox box, List<int?> ids)
@@ -95,20 +187,39 @@ namespace BakbakUI
                 int? cat = PickedId(guna2ComboBox2, _categoryIds);
                 int? sup = PickedId(guna2ComboBox3, _supplierIds);
 
+                DateTime? from = _from.Enabled && _from.Checked ? (DateTime?)_from.Value.Date : null;
+                DateTime? to = _to.Enabled && _to.Checked ? (DateTime?)_to.Value.Date : null;
+                if (from.HasValue && to.HasValue && from.Value > to.Value)
+                {
+                    Ui.Warn("The From date is after the To date.");
+                    return;
+                }
+                int? user = _cashier.Enabled && _cashier.SelectedIndex > 0 ? _cashierIds[_cashier.SelectedIndex] : null;
+
                 DataTable table;
                 switch (guna2ComboBox1.SelectedIndex)
                 {
                     case 1: table = Repo.ReportLowStock(cat, sup); break;
                     case 2: table = Repo.ReportExpiring(cat, sup); break;
-                    case 3: table = Repo.ReportSalesByDay(); break;
-                    case 4: table = Repo.ReportSalesByProduct(cat, sup); break;
+                    case 3: table = Repo.ReportSalesByDay(from, to, user); break;
+                    case 4: table = Repo.ReportSalesByProduct(cat, sup, from, to, user); break;
+                    case 5: table = Repo.ReportStockLog(cat, sup, from, to); break;
+                    case 6: table = Repo.ReportActivity(from, to); break;
+                    case 7: table = Repo.ReportSalesByCashier(from, to); break;
+                    case 8: table = Repo.ReportDayClose(from, to); break;
+                    case 9: table = Repo.ReportWastage(cat, sup, from, to); break;
+                    case 10: table = Repo.ReportReorder(cat, sup); break;
                     default: table = Repo.ReportProducts(cat, sup); break;
                 }
 
                 ShowTable(table);
 
                 string name = guna2ComboBox1.SelectedIndex >= 0 ? ReportTypes[guna2ComboBox1.SelectedIndex] : ReportTypes[0];
-                label10.Text = name + "  (" + table.Rows.Count + " row" + (table.Rows.Count == 1 ? "" : "s") + ")";
+                string range = "";
+                if (from.HasValue || to.HasValue)
+                    range = "  [" + (from.HasValue ? from.Value.ToString("MMM dd, yyyy") : "start") + " to " +
+                            (to.HasValue ? to.Value.ToString("MMM dd, yyyy") : "today") + "]";
+                label10.Text = name + range + "  (" + table.Rows.Count + " row" + (table.Rows.Count == 1 ? "" : "s") + ")";
             }
             catch (Exception ex)
             {
@@ -144,8 +255,13 @@ namespace BakbakUI
         private static string Format(string column, object value)
         {
             if (value == null || value == DBNull.Value) return "";
-            if (value is DateTime) return ((DateTime)value).ToString("MMM dd, yyyy");
-            if (value is decimal && (column == "Unit Price" || column == "Revenue")) return Ui.Peso((decimal)value);
+            if (value is DateTime)
+                return ((DateTime)value).ToString(column == "When" ? "MMM dd, yyyy hh:mm tt" : "MMM dd, yyyy");
+            if (value is decimal && (column == "Unit Price" || column == "Revenue" || column == "Discounts" ||
+                                     column == "Refunded" || column == "Value" || column == "Opening Float" ||
+                                     column == "Cash Sales" || column == "Expected" || column == "Counted" ||
+                                     column == "Over / Short"))
+                return Ui.Peso((decimal)value);
             return Convert.ToString(value);
         }
 

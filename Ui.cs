@@ -106,7 +106,8 @@ namespace BakbakUI
         /// <summary>
         /// Double-click or Enter = edit, Delete key = delete, right-click menu has both.
         /// </summary>
-        public static void AttachRowActions(DataGridView grid, Action<int> edit, Action<int> delete)
+        public static void AttachRowActions(DataGridView grid, Action<int> edit, Action<int> delete,
+                                            string editText = "Edit", string deleteText = "Delete")
         {
             Action<Action<int>> run = act =>
             {
@@ -115,8 +116,8 @@ namespace BakbakUI
             };
 
             var menu = new ContextMenuStrip();
-            var miEdit = new ToolStripMenuItem("Edit");
-            var miDelete = new ToolStripMenuItem("Delete");
+            var miEdit = new ToolStripMenuItem(editText);
+            var miDelete = new ToolStripMenuItem(deleteText);
             menu.Items.Add(miEdit);
             menu.Items.Add(miDelete);
             miEdit.Click += (s, e) => run(edit);
@@ -139,7 +140,20 @@ namespace BakbakUI
                 else if (e.KeyCode == Keys.Enter) { run(edit); e.Handled = true; }
             };
 
-            new ToolTip().SetToolTip(grid, "Double-click to edit  |  right-click for Edit / Delete  |  Delete key removes the selected row");
+            new ToolTip().SetToolTip(grid, "Double-click = " + editText + "  |  right-click for " + editText + " / " + deleteText + "  |  Delete key = " + deleteText);
+        }
+
+        /// <summary>Adds an extra right-click item to a grid that already has AttachRowActions.</summary>
+        public static void AddRowAction(DataGridView grid, string text, Action<int> action)
+        {
+            if (grid.ContextMenuStrip == null) grid.ContextMenuStrip = new ContextMenuStrip();
+            var item = new ToolStripMenuItem(text);
+            item.Click += (s, e) =>
+            {
+                int? id = SelectedId(grid);
+                if (id.HasValue) action(id.Value);
+            };
+            grid.ContextMenuStrip.Items.Add(item);
         }
 
         /// <summary>Makes one or more controls act as a button (hand cursor + click).</summary>
@@ -185,6 +199,24 @@ namespace BakbakUI
                 box.UseSystemPasswordChar = !show;
                 box.IconRight = show ? eyeSlash : eye;
             };
+        }
+
+        // ---------- auto refresh ----------
+
+        /// <summary>
+        /// Runs <paramref name="action"/> every few seconds while the form is open, visible and not
+        /// covered by a popup. Errors are ignored (the next tick simply tries again).
+        /// </summary>
+        public static void AutoRefresh(Form form, int seconds, Action action)
+        {
+            var timer = new System.Windows.Forms.Timer { Interval = seconds * 1000 };
+            timer.Tick += (s, e) =>
+            {
+                if (!form.Visible || !form.CanFocus) return;
+                try { action(); } catch (Exception) { }
+            };
+            form.FormClosed += (s, e) => { timer.Stop(); timer.Dispose(); };
+            timer.Start();
         }
 
         // ---------- search ----------

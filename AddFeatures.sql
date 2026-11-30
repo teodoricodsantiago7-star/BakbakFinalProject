@@ -85,5 +85,31 @@ IF COL_LENGTH('dbo.Users', 'RecoveryHash') IS NULL
     ALTER TABLE dbo.Users ADD RecoveryHash VARCHAR(255) NULL;
 GO
 
+-- Partial refunds
+IF COL_LENGTH('dbo.OrderDetails', 'RefundedQty') IS NULL
+    ALTER TABLE dbo.OrderDetails ADD RefundedQty INT NOT NULL
+        CONSTRAINT DF_OrderDetails_RefundedQty DEFAULT 0;
+GO
+IF COL_LENGTH('dbo.Orders', 'RefundedAmount') IS NULL
+    ALTER TABLE dbo.Orders ADD RefundedAmount DECIMAL(10,2) NOT NULL
+        CONSTRAINT DF_Orders_RefundedAmount DEFAULT 0;
+GO
+
+-- End-of-day cash count
+IF OBJECT_ID('dbo.DayClose', 'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.DayClose (
+        CloseID INT IDENTITY(1,1) PRIMARY KEY,
+        UserID INT NULL,
+        OpeningFloat DECIMAL(10,2) NOT NULL,
+        CashSales DECIMAL(10,2) NOT NULL,
+        ExpectedCash DECIMAL(10,2) NOT NULL,
+        CountedCash DECIMAL(10,2) NOT NULL,
+        Notes VARCHAR(200) NULL,
+        CreatedAt DATETIME NOT NULL DEFAULT GETDATE()
+    );
+END
+GO
+
 SELECT 'Done' AS Result;
 GO

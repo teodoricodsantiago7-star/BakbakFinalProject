@@ -24,6 +24,8 @@ namespace BakbakUI
             Ui.SetupSearch(guna2TextBox1, guna2ImageButton1,
                 "Search by Product Code, Name, or Category", LoadProducts);
             Ui.AttachRowActions(dataGridView1, EditProduct, DeleteProduct);
+            Ui.AddRowAction(dataGridView1, "Restock", RestockProduct);
+            Ui.AddRowAction(dataGridView1, "Record wastage", WastageProduct);
             Ui.OnClick(AddProduct, btnAddProduct, pictureBox2);   // the icon sits on top of the button
 
             Load += (s, e) => LoadProducts("");
@@ -61,6 +63,19 @@ namespace BakbakUI
         {
             try { if (Dialogs.Product(this, id)) Reload(); }
             catch (Exception ex) { Ui.ShowError("Could not edit the product.", ex); }
+        }
+
+        private void WastageProduct(int id)
+        {
+            try { if (Dialogs.Wastage(this, id)) Reload(); }
+            catch (InvalidOperationException ex) { Ui.Warn(ex.Message); }
+            catch (Exception ex) { Ui.ShowError("Could not record the wastage.", ex); }
+        }
+
+        private void RestockProduct(int id)
+        {
+            try { if (Dialogs.Restock(this, id)) Reload(); }
+            catch (Exception ex) { Ui.ShowError("Could not restock the product.", ex); }
         }
 
         private void DeleteProduct(int id)

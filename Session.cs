@@ -23,6 +23,7 @@ namespace BakbakUI
             DisplayName = displayName;
             CurrentOrderType = OrderType.DineIn;
             Cart.Clear();
+            HeldOrders.Clear();
         }
 
         public static void Clear()
@@ -33,6 +34,7 @@ namespace BakbakUI
             DisplayName = "";
             CurrentOrderType = OrderType.DineIn;
             Cart.Clear();
+            HeldOrders.Clear();
         }
     }
 }

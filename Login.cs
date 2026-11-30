@@ -34,6 +34,23 @@ namespace BakbakUI
             guna2TextBox2.KeyDown += EnterKeySignsIn;
 
             SelectRole(UserRole.Admin);
+            AddForgotLink();
+
+            Shown += (s, e) => DataTools.CheckSchema(this);   // warns if AddFeatures.sql was not run
+        }
+
+        // "Forgot password?" under the Sign In button (built in code, no designer change)
+        private void AddForgotLink()
+        {
+            var link = new LinkLabel();
+            link.Text = "Forgot password?";
+            link.AutoSize = true;
+            link.BackColor = Color.Transparent;
+            link.Cursor = Cursors.Hand;
+            link.Location = new Point(guna2Button3.Left, guna2Button3.Bottom + 10);
+            link.LinkClicked += (s, e) => DataTools.ForgotPassword(this);
+            guna2Button3.Parent.Controls.Add(link);
+            link.BringToFront();
         }
 
         private void SelectRole(UserRole role)
@@ -64,11 +81,12 @@ namespace BakbakUI
 
             int userId = 0;
             string fullName = "";
-            bool ok;
+            int minutesLeft = 0;
+            LoginResult result;
 
             try
             {
-                ok = Auth.TryLogin(_selectedRole, username, password, out userId, out fullName);
+                result = Auth.TryLogin(_selectedRole, username, password, out userId, out fullName, out minutesLeft);
             }
             catch (Exception ex)
             {
@@ -76,7 +94,16 @@ namespace BakbakUI
                 return;
             }
 
-            if (!ok)
+            if (result == LoginResult.Locked)
+            {
+                MessageBox.Show("Too many wrong passwords. This account is locked for about " + minutesLeft +
+                    " more minute(s). Please try again later or ask an admin.", "Account locked",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                guna2TextBox2.Clear();
+                return;
+            }
+
+            if (result != LoginResult.Ok)
             {
                 MessageBox.Show("Invalid username, password, or role.", "Login failed",
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -86,9 +113,15 @@ namespace BakbakUI
             }
 
             Session.SignIn(userId, _selectedRole, username, fullName);
+            Repo.Log(userId, "Login", username + " (" + _selectedRole + ")");
 
             if (_selectedRole == UserRole.Admin)
+            {
+                DataTools.EnsureRecoveryKey(this);   // first admin sign-in: shows the recovery key once
+                DataTools.ShowAdminAlerts(this);     // low stock / expiring / sales so far
+                DataTools.AutoBackup();              // once a day, in the background
                 Nav.GoTo(this, new Admin());
+            }
             else
                 Nav.GoTo(this, new Chickens());
         }

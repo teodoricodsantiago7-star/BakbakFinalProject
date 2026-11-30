@@ -122,16 +122,17 @@ namespace BakbakUI
             return Row(label, d);
         }
 
-        public void AddNote(string text)
+        public Label AddNote(string text, int height = 36)
         {
             var note = new Label();
             note.Text = text;
             note.AutoSize = false;
             note.ForeColor = Color.DimGray;
             note.Location = new Point(20, _y);
-            note.Size = new Size(410, 36);
+            note.Size = new Size(410, height);
             Controls.Add(note);
-            _y += 40;
+            _y += height + 4;
+            return note;
         }
 
         public bool Run(IWin32Window owner)
@@ -175,6 +176,22 @@ namespace BakbakUI
             Dispose();
             return saved;
         }
+    }
+
+    /// <summary>What the cashier chose in the payment popup.</summary>
+    internal sealed class PaymentInfo
+    {
+        public string Method;
+        public decimal Tendered;
+        public decimal DiscountPct;
+        public string DiscountType;
+    }
+
+    internal sealed class RefundChoice
+    {
+        public int ProductId;
+        public int Qty;
+        public string Reason;
     }
 
     /// <summary>One method per popup. Each returns true when something was saved.</summary>
@@ -370,6 +387,231 @@ namespace BakbakUI
             decimal chosen = current;
             dlg.Saver = () => { chosen = n.Value; return true; };
             return dlg.Run(owner) ? (decimal?)chosen : null;
+        }
+
+        // ---------- payment (cashier) ----------
+
+        /// <summary>
+        /// Asks for the discount, payment method and amount received.
+        /// Returns null if cancelled. <paramref name="gross"/> is the cart total before discount.
+        /// </summary>
+        public static PaymentInfo Payment(IWin32Window owner, decimal gross, string orderType, int items)
+        {
+            var dlg = new FieldDialog("Payment");
+            Label lblSummary = dlg.AddNote("", 58);
+            ComboBox cbDiscount = dlg.AddCombo("Discount",
+                new[] { "None", "Senior Citizen / PWD (20%)", "Custom %" }, "None");
+            NumericUpDown nPct = dlg.AddNumber("Custom discount %", 10, 2, 100m);
+            ComboBox cbMethod = dlg.AddCombo("Payment Method", new[] { "Cash", "GCash", "Card", "Other" }, "Cash");
+            NumericUpDown nPaid = dlg.AddNumber("Amount Received (₱)", gross, 2, 9999999m);
+            Label lblChange = dlg.AddNote("");
+            lblChange.Font = new Font(lblChange.Font, FontStyle.Bold);
+            lblChange.ForeColor = Color.Black;
+
+            Func<decimal> pct = () =>
+            {
+                int i = cbDiscount.SelectedIndex;
+                return i == 1 ? 20m : (i == 2 ? nPct.Value : 0m);
+            };
+            Func<decimal> due = () => gross - Math.Round(gross * pct() / 100m, 2, MidpointRounding.AwayFromZero);
+
+            // what is typed right now (a NumericUpDown only commits .Value when it loses focus)
+            Func<decimal> paidNow = () =>
+            {
+                decimal v;
+                return decimal.TryParse(nPaid.Text, System.Globalization.NumberStyles.Number,
+                    System.Globalization.CultureInfo.CurrentCulture, out v)
+                    ? Math.Min(Math.Max(v, 0m), nPaid.Maximum) : nPaid.Value;
+            };
+
+            bool updating = false;
+            Action refresh = () =>
+            {
+                if (updating) return;
+                updating = true;
+                decimal total = due();
+                decimal discount = gross - total;
+                bool cash = Convert.ToString(cbMethod.SelectedItem) == "Cash";
+
+                nPct.Enabled = cbDiscount.SelectedIndex == 2;
+                nPaid.Enabled = cash;
+                if (!cash) nPaid.Value = Math.Min(total, nPaid.Maximum);
+
+                lblSummary.Text = orderType + " - " + items + " item(s)\r\n" +
+                    (discount > 0 ? "Subtotal " + Ui.Peso(gross) + "   Discount -" + Ui.Peso(discount) + "\r\n" : "") +
+                    "Total due: " + Ui.Peso(total);
+
+                decimal change = paidNow() - total;
+                lblChange.Text = change >= 0 ? "Change: " + Ui.Peso(change) : "Short by: " + Ui.Peso(-change);
+                updating = false;
+            };
+
+            cbDiscount.SelectedIndexChanged += (s, e) =>
+            {
+                if (cbMethod.SelectedItem != null && Convert.ToString(cbMethod.SelectedItem) == "Cash")
+                    nPaid.Value = Math.Min(due(), nPaid.Maximum);   // suggest the new total
+                refresh();
+            };
+            nPct.ValueChanged += (s, e) =>
+            {
+                nPaid.Value = Math.Min(due(), nPaid.Maximum);
+                refresh();
+            };
+            cbMethod.SelectedIndexChanged += (s, e) => refresh();
+            nPaid.ValueChanged += (s, e) => refresh();
+            nPaid.TextChanged += (s, e) => refresh();          // change updates while typing
+            nPaid.Enter += (s, e) => nPaid.Select(0, nPaid.Text.Length);
+            dlg.Shown += (s, e) => { if (nPaid.Enabled) { nPaid.Focus(); nPaid.Select(0, nPaid.Text.Length); } };
+            refresh();
+
+            PaymentInfo result = null;
+            dlg.Saver = () =>
+            {
+                string m = Convert.ToString(cbMethod.SelectedItem);
+                decimal total = due();
+                decimal typed = paidNow();
+                if (m == "Cash" && typed < total)
+                {
+                    Ui.Warn("The amount received is less than the total.");
+                    nPaid.Focus();
+                    return false;
+                }
+                decimal p = pct();
+                result = new PaymentInfo
+                {
+                    Method = m,
+                    Tendered = m == "Cash" ? typed : total,
+                    DiscountPct = p,
+                    DiscountType = p <= 0 ? null
+                        : (cbDiscount.SelectedIndex == 1 ? "Senior/PWD 20%" : "Discount " + p.ToString("0.##") + "%")
+                };
+                return true;
+            };
+
+            return dlg.Run(owner) ? result : null;
+        }
+
+        // ---------- void reason (Orders) ----------
+
+        /// <summary>Asks why an order is being voided. Returns the reason, or null if cancelled.</summary>
+        public static string VoidReason(IWin32Window owner, int orderId)
+        {
+            var dlg = new FieldDialog("Void Order #" + orderId);
+            dlg.AddNote("The items go back into stock and the sale is removed from today's totals.", 40);
+            ComboBox cb = dlg.AddCombo("Reason", new[] { "Customer cancelled", "Wrong order", "Cashier mistake", "Other" }, "Customer cancelled");
+            TextBox tb = dlg.AddText("Details (optional)", "", 80);
+
+            string reason = null;
+            dlg.Saver = () =>
+            {
+                string r = Convert.ToString(cb.SelectedItem);
+                if (tb.Text.Trim().Length > 0) r += ": " + tb.Text.Trim();
+                reason = r;
+                return true;
+            };
+            return dlg.Run(owner) ? reason : null;
+        }
+
+        // ---------- refund one item (Orders) ----------
+
+        public static RefundChoice Refund(IWin32Window owner, int orderId)
+        {
+            DataTable lines = Repo.RefundableLines(orderId);
+            if (lines.Rows.Count == 0)
+            {
+                Ui.Info("Everything on this order has already been refunded.");
+                return null;
+            }
+
+            var names = new List<string>();
+            foreach (DataRow r in lines.Rows)
+                names.Add(Ui.ProductName(r["Name"], r["SizeOrVariant"]) + "  (can refund " +
+                          (Convert.ToInt32(r["Quantity"]) - Convert.ToInt32(r["RefundedQty"])) + ")");
+
+            var dlg = new FieldDialog("Refund Item - Order #" + orderId);
+            dlg.AddNote("Pick the item and how many to refund. The stock goes back and the order total drops.", 40);
+            ComboBox cb = dlg.AddCombo("Item", names.ToArray(), names[0]);
+            NumericUpDown nQty = dlg.AddNumber("Quantity", 1, 0, 1000m);
+            ComboBox cbReason = dlg.AddCombo("Reason", new[] { "Wrong item", "Customer unhappy", "Cashier mistake", "Other" }, "Wrong item");
+            Label lblAmount = dlg.AddNote("");
+
+            Action refresh = () =>
+            {
+                int i = cb.SelectedIndex < 0 ? 0 : cb.SelectedIndex;
+                DataRow r = lines.Rows[i];
+                int left = Convert.ToInt32(r["Quantity"]) - Convert.ToInt32(r["RefundedQty"]);
+                nQty.Maximum = left;
+                if (nQty.Value > left) nQty.Value = left;
+                lblAmount.Text = "Refund before any discount: " + Ui.Peso(Convert.ToDecimal(r["Price"]) * nQty.Value);
+            };
+            cb.SelectedIndexChanged += (s, e) => refresh();
+            nQty.ValueChanged += (s, e) => refresh();
+            refresh();
+
+            RefundChoice choice = null;
+            dlg.Saver = () =>
+            {
+                if (nQty.Value < 1) { Ui.Warn("Enter a quantity of at least 1."); nQty.Focus(); return false; }
+                DataRow r = lines.Rows[cb.SelectedIndex < 0 ? 0 : cb.SelectedIndex];
+                choice = new RefundChoice
+                {
+                    ProductId = Convert.ToInt32(r["ProductID"]),
+                    Qty = (int)nQty.Value,
+                    Reason = Convert.ToString(cbReason.SelectedItem)
+                };
+                return true;
+            };
+            return dlg.Run(owner) ? choice : null;
+        }
+
+        // ---------- wastage (Products) ----------
+
+        public static bool Wastage(IWin32Window owner, int productId)
+        {
+            DataRow row = Repo.Product(productId);
+            if (row == null) return false;
+
+            var dlg = new FieldDialog("Record Wastage");
+            dlg.AddNote(Ui.ProductName(row["Name"], row["SizeOrVariant"]) + "\r\nIn stock now: " + Convert.ToInt32(row["CurrentStock"]), 40);
+            NumericUpDown nQty = dlg.AddNumber("Quantity to write off", 1, 0, 1000000m);
+            ComboBox cbReason = dlg.AddCombo("Reason", new[] { "Expired", "Spoiled", "Dropped / damaged", "Other" }, "Expired");
+            TextBox tbNote = dlg.AddText("Details (optional)", "", 60);
+
+            dlg.Saver = () =>
+            {
+                if (nQty.Value < 1) { Ui.Warn("Enter a quantity of at least 1."); nQty.Focus(); return false; }
+                string reason = Convert.ToString(cbReason.SelectedItem);
+                if (tbNote.Text.Trim().Length > 0) reason += " - " + tbNote.Text.Trim();
+                Repo.RecordWastage(productId, (int)nQty.Value, reason, Session.UserId);
+                return true;
+            };
+            return dlg.Run(owner);
+        }
+
+        // ---------- restock (Products) ----------
+
+        public static bool Restock(IWin32Window owner, int productId)
+        {
+            DataRow row = Repo.Product(productId);
+            if (row == null) return false;
+
+            var dlg = new FieldDialog("Restock");
+            dlg.AddNote(Ui.ProductName(row["Name"], row["SizeOrVariant"]) + "\r\nIn stock now: " + Convert.ToInt32(row["CurrentStock"]));
+            NumericUpDown nQty = dlg.AddNumber("Quantity to add", 1, 0, 1000000m);
+            TextBox tbNote = dlg.AddText("Note (optional)", "", 80);
+
+            dlg.Saver = () =>
+            {
+                if (nQty.Value < 1)
+                {
+                    Ui.Warn("Enter a quantity of at least 1.");
+                    nQty.Focus();
+                    return false;
+                }
+                Repo.Restock(productId, (int)nQty.Value, NullIfEmpty(tbNote.Text), Session.UserId);
+                return true;
+            };
+            return dlg.Run(owner);
         }
     }
 }

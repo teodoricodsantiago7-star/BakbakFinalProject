@@ -51,6 +51,8 @@ namespace BakbakUI
             {
                 string name = Convert.ToInt32(r["Quantity"]) + " x " + Ui.ProductName(r["Name"], r["SizeOrVariant"]);
                 sb.AppendLine(Row(name, Money(Convert.ToDecimal(r["Subtotal"]))));
+                if (r["RefundedQty"] != DBNull.Value && Convert.ToInt32(r["RefundedQty"]) > 0)
+                    sb.AppendLine("   (refunded " + Convert.ToInt32(r["RefundedQty"]) + ")");
                 if (r["Note"] != DBNull.Value && Convert.ToString(r["Note"]).Length > 0)
                     sb.AppendLine("   * " + Convert.ToString(r["Note"]));
             }
@@ -64,13 +66,16 @@ namespace BakbakUI
                 sb.AppendLine(Row("Discount (" + Convert.ToString(o["DiscountType"]) + ")", "-" + Money(discount)));
             }
             sb.AppendLine(Row("TOTAL", Money(total)));
+            decimal refunded = o["RefundedAmount"] == DBNull.Value ? 0m : Convert.ToDecimal(o["RefundedAmount"]);
+            if (refunded > 0) sb.AppendLine(Row("Refunded so far", Money(refunded)));
+            decimal paidTotal = total + refunded;   // what the customer originally paid
 
             if (o["PaymentMethod"] != DBNull.Value)
             {
                 sb.AppendLine(Row("Payment (" + Convert.ToString(o["PaymentMethod"]) + ")",
                     o["AmountTendered"] == DBNull.Value ? Money(total) : Money(Convert.ToDecimal(o["AmountTendered"]))));
                 if (o["AmountTendered"] != DBNull.Value)
-                    sb.AppendLine(Row("Change", Money(Convert.ToDecimal(o["AmountTendered"]) - total)));
+                    sb.AppendLine(Row("Change", Money(Convert.ToDecimal(o["AmountTendered"]) - paidTotal)));
             }
 
             sb.AppendLine(line);
